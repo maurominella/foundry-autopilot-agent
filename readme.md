@@ -1,17 +1,44 @@
 # 🤖 Foundry Autopilot Agent Example
 
-## Preparation: Select a model for your deployment region
+## Preparation: Create an environment and select a model
 
 Before running `azd provision`, authenticate with `az login` and `azd auth login`
-(see Quick Start below), then select or create an `azd` environment. To create one,
-run `azd env new <environment-name>`.
+(see Quick Start below), then complete the preparation steps below.
+
+### 1. Name the application and create the environment
+
+This walkthrough uses the following names:
+
+| Setting | Name | Purpose |
+|---------|------|---------|
+| Application | `foundry-autopilot-quickstart` | Identifies this Microsoft Foundry Autopilot quickstart project |
+| Environment | `autopilot01` | Identifies your first installation and stores its deployment configuration |
+| Resource group | `rg-autopilot01-uksouth` | Contains the Azure resources for this installation |
+
+Set the top-level `name` field in [azure.yaml](./azure.yaml) to:
+
+```yaml
+name: foundry-autopilot-quickstart
+```
+
+Create the environment once, before provisioning:
+
+```bash
+azd env new autopilot01
+```
+
+An `azd` environment is a locally saved set of configuration values, not an Azure
+resource or a Python virtual environment. Creating it makes it active, but the
+commands below also specify `--environment autopilot01` explicitly so they do not
+depend on whichever environment is active later. If it already exists, skip
+`azd env new`; use `azd env list` to see saved environments.
+
+### 2. Find an available model version
 
 The defaults in [infra/main.bicep](./infra/main.bicep) are `gpt-chat-latest`,
 version `2026-05-28`. That combination may not be available in your chosen region.
 You can keep `uksouth` and override the existing `modelName` and `modelVersion`
 parameters without changing the Bicep defaults.
-
-### 1. Find an available model version
 
 For example, list the versions of `gpt-5.4` advertised in UK South for your active
 Azure CLI subscription:
@@ -25,7 +52,7 @@ The observed result included version `2026-03-05` twice. Duplicate entries do no
 The deployment uses SKU `GlobalStandard` with capacity `5`, configured in
 [infra/modules/project.bicep](./infra/modules/project.bicep). A query returning `skus: null` does not confirm SKU availability: the selected model/version must also support `GlobalStandard`, and your subscription must have sufficient quota.
 
-### 2. Connect azd environment variables to Bicep parameters
+### 3. Connect azd environment variables to Bicep parameters
 
 Create `infra/main.parameters.json` with the following content. This is a one-time setup; subsequent model changes only require updating the `azd` environment values.
 
@@ -50,20 +77,27 @@ Create `infra/main.parameters.json` with the following content. This is a one-ti
 }
 ```
 
-### 3. Configure and provision
+### 4. Configure the environment
 
 For the version listed above:
 
 ```bash
-azd env set AZURE_LOCATION uksouth
-azd env set AZURE_MODEL_NAME gpt-5.4
-azd env set AZURE_MODEL_VERSION 2026-03-05
-azd provision
+azd env set AZURE_RESOURCE_GROUP rg-autopilot01-uksouth --environment autopilot01
+azd env set AZURE_LOCATION uksouth --environment autopilot01
+azd env set AZURE_MODEL_NAME gpt-5.4 --environment autopilot01
+azd env set AZURE_MODEL_VERSION 2026-03-05 --environment autopilot01
 ```
 
 Set both model variables before provisioning: a different model name does not
-automatically select a compatible version. These values persist in the active
-`azd` environment.
+automatically select a compatible version. These values persist in the
+`autopilot01` environment even if provisioning is interrupted.
+
+Preparation is now complete. When ready to provision (see Quick Start below),
+name the environment explicitly:
+
+```bash
+azd provision --environment autopilot01
+```
 
 ---
 
@@ -138,9 +172,11 @@ Before deploying, you can customize:
 
 #### Deploy
 
+Complete the Preparation section above first, then provision its environment:
+
 ```powershell
-azd env set PUBLIC_NETWORK_ACCESS Enabled
-azd provision
+azd env set PUBLIC_NETWORK_ACCESS Enabled --environment autopilot01
+azd provision --environment autopilot01
 ```
 
 Provisioning creates the `foundry-autopilot-tools` Toolbox, stores its stable
@@ -152,7 +188,7 @@ user's delegated token.
 After deployment completes, inspect your resource values:
 
 ```powershell
-azd env get-values
+azd env get-values --environment autopilot01
 ```
 
 ### Optional: Enable the Azure DevOps remote MCP server
@@ -161,7 +197,7 @@ The Azure DevOps MCP server is disabled unless an organization is configured. Be
 provisioning, set the organization name without the `https://dev.azure.com/` prefix:
 
 ```powershell
-azd env set AZURE_DEVOPS_ORGANIZATION <organization-name>
+azd env set AZURE_DEVOPS_ORGANIZATION <organization-name> --environment autopilot01
 ```
 
 The agent requests a delegated token for
@@ -246,7 +282,7 @@ Toolbox is optional when running locally; set `TOOLBOX_ENDPOINT` in
 If you receive an error, the response will include a `FOUNDRY_AGENT_SESSION_ID`. Use it to stream the hosted agent's session logs:
 
 ```bash
-eval "$(azd env get-values)"
+eval "$(azd env get-values --environment autopilot01)"
 export FOUNDRY_AGENT_SESSION_ID="<session-id-from-error-response>"
 ACCESS_TOKEN="$(az account get-access-token --resource https://ai.azure.com --query accessToken -o tsv)"
 
