@@ -274,6 +274,14 @@ Creates the hosted agent using the Docker image above.
 Creates `foundry-autopilot-tools` with web search and code interpreter tools,
 then stores its consumer endpoint for the hosted agent.
 
+The setup script checks `azd ai toolbox list --output json` and reuses an existing
+Toolbox without changing its default version. It creates a Toolbox only when a
+successful inventory confirms the name is absent. Inventory failures stop the
+hook rather than being treated as "not found". A project synchronization error
+is a Foundry data-plane readiness failure, even if Azure reports the project as
+`Succeeded`; it is not proof that the Toolbox is missing. Do not delete resources
+or repeatedly rerun provisioning to address that message.
+
 ### 5️⃣ Publishing to Your Organization
 
 Publishes the agent to Microsoft 365 via Foundry
@@ -372,7 +380,9 @@ az resource list \
 
 Confirm that the inventory contains only resources you intend to delete.
 If you also want to remove agent identity objects later, record the agent's
-blueprint and identity identifiers before deleting its Foundry account.
+blueprint and identity identifiers before deleting its Foundry account if
+available. If you have already deleted the account or lost those identifiers,
+step 5 explains how to discover remaining Entra objects without them.
 
 ### 2. Permanently delete Log Analytics before deleting the group
 
@@ -405,9 +415,10 @@ See [Delete and recover an Azure Monitor Logs workspace](https://learn.microsoft
 
 ### 3. Delete the dedicated resource group
 
-This deletes the Foundry account and its projects, agents, and Toolboxes, the
-Container Registry and its images, Application Insights, and any other resources
-remaining in this group:
+This requests deletion of the Foundry account and its projects, the Container
+Registry and its images, Application Insights, and any other Azure resources
+remaining in this group. Do not treat successful Azure deletion as independent
+verification that all Foundry data-plane records or Entra objects are gone:
 
 ```bash
 az group delete \
@@ -460,9 +471,41 @@ identities, blueprint service principals, and blueprint applications have a
 separate lifecycle in Microsoft Entra. Delete and purge each confirmed object;
 do not assume that deleting one removes the others.
 
-The following commands use **PowerShell 7**, not Bash. Run all blocks in the
-same PowerShell session. Use Microsoft Graph authentication with explicit
-delegated permissions, not an Azure CLI token. Azure subscription Owner does
+#### Choose the shell: PowerShell 7 inside WSL
+
+Steps 1-4 above use Bash in WSL. For this step, stay in the same WSL terminal
+and start **Linux PowerShell 7**:
+
+```bash
+pwsh -NoLogo -NoProfile
+```
+
+The prompt changes to `PS ...>`. Run the remaining `powershell` blocks below
+there, not at the Bash prompt. Keep that PowerShell session open: later blocks
+reuse its functions, variables, and Graph connection. Run `exit` only after
+cleanup to return to Bash. If `pwsh` is not found, install
+[PowerShell 7 for your Linux distribution](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux)
+first.
+
+You do **not** need to open Windows PowerShell or Azure Cloud Shell. Alternatives
+are a Windows **PowerShell 7** terminal (`pwsh.exe`, not the legacy Windows
+PowerShell 5.1 `powershell.exe`) or Azure Cloud Shell with **PowerShell** selected
+instead of Bash. In either alternative, skip the WSL `pwsh` launch and run all
+the PowerShell blocks in that one session. Install the Graph module and sign in
+in the shell you actually use; WSL and Windows have separate module locations
+and authentication contexts.
+
+#### Authenticate to Microsoft Graph
+
+These commands use **Microsoft Graph PowerShell authentication**.
+`az login`, `azd auth login`, and Cloud Shell's Azure login do not replace
+`Connect-MgGraph`. You do not need another Azure CLI login inside PowerShell
+for this step. If you do not know the tenant ID, obtain it from the correct
+Azure CLI account with `az account show --query tenantId --output tsv` before
+leaving Bash, or from the Microsoft Entra admin center's tenant overview.
+Verify that it is the tenant used for this exercise.
+
+Use explicit delegated permissions, not an Azure CLI token. Azure subscription Owner does
 not grant Entra directory administration rights. These permissions can require
 administrator consent; nonowners need the **Agent ID Administrator** Entra role.
 Purge is irreversible and can require administrator assistance even if you own
@@ -475,33 +518,50 @@ If the authentication module is not installed, install it once:
 Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
 ```
 
-#### Authenticate and inventory active and soft-deleted objects
+First connect for read-only discovery. `Connect-MgGraph` displays a device-login
+URL and a temporary code. Open that URL in your Windows browser, enter the code,
+and sign in with the intended tenant account. Return to the PowerShell terminal
+and wait for the command to finish. Do not put passwords or access tokens in
+these commands.
 
-Replace the placeholders with your tenant ID and the blueprint and agent
-**application/client IDs** recorded before deleting the Foundry account.
-Application/client IDs and directory object IDs are different concepts; do not
-assume they are interchangeable.
+#### Discover IDs even after the Azure resources have been deleted
+
+This discovery queries Entra directly; it does not need the Foundry account,
+resource group, local `azd` environment, or previously recorded IDs. Replace the
+tenant placeholder and adjust the display-name prefix to match your original
+account, project, and agent names. This sample's generated Entra names begin
+with `<account>-<project>-<agent>`. Names only locate **candidates**; they are
+never used as deletion identifiers.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $TenantId = '<your-tenant-id>'
-$BlueprintAppId = '<blueprint-application-client-id>'
-$AgentAppId = '<agent-application-client-id>'
+$DisplayNamePrefix = 'autopilot01acct-autopilot01proj-autopilot01-autopilot-agent'
 
 Connect-MgGraph -TenantId $TenantId -ContextScope Process `
-  -UseDeviceAuthentication -NoWelcome -Scopes @(
-    'Application.Read.All'
-    'AgentIdentity.DeleteRestore.All'
-    'AgentIdentity.ReadWrite.All'
-    'AgentIdentityBlueprint.ReadWrite.All'
-    'AgentIdentityBlueprintPrincipal.ReadWrite.All'
-  )
+  -UseDeviceAuthentication -NoWelcome -Scopes 'Application.Read.All'
 
 function Get-CleanupInventory {
+  param([switch] $Discover)
+
+  if ($Discover) {
+    if ([string]::IsNullOrWhiteSpace($DisplayNamePrefix)) {
+      throw 'Set a nonempty display-name prefix for discovery.'
+    }
+    $escapedPrefix = $DisplayNamePrefix.Replace("'", "''")
+  } else {
+    $null = [guid]::Parse($BlueprintAppId)
+    $null = [guid]::Parse($AgentAppId)
+  }
+
   foreach ($collection in @('applications', 'servicePrincipals')) {
-    $filter = "appId eq '$BlueprintAppId'"
-    if ($collection -eq 'servicePrincipals') {
-      $filter += " or appId eq '$AgentAppId'"
+    if ($Discover) {
+      $filter = "startsWith(displayName,'$escapedPrefix')"
+    } else {
+      $filter = "appId eq '$BlueprintAppId'"
+      if ($collection -eq 'servicePrincipals') {
+        $filter += " or appId eq '$AgentAppId'"
+      }
     }
     $encodedFilter = [uri]::EscapeDataString($filter)
     foreach ($state in @('Active', 'Deleted')) {
@@ -524,6 +584,7 @@ function Get-CleanupInventory {
             Id = $item.id
             AppId = $item.appId
             DisplayName = $item.displayName
+            ObjectType = $item.'@odata.type'
           }
         }
         $uri = $response.'@odata.nextLink'
@@ -532,16 +593,60 @@ function Get-CleanupInventory {
   }
 }
 
+$candidates = @(Get-CleanupInventory -Discover)
+$candidates | Format-List
+if ($candidates.Count -eq 0) {
+  Write-Host 'No matching objects found. Verify the tenant and prefix before concluding that cleanup is complete.'
+}
+```
+
+This lists both **Active** and **Deleted** (soft-deleted) objects and follows
+pagination. For one installation, identify these three objects:
+
+| Object | `Collection` | How to identify it |
+|--------|--------------|--------------------|
+| Blueprint application | `applications` | Usually ends in `-AgentIdentityBlueprint`; type `agentIdentityBlueprint` |
+| Blueprint principal | `servicePrincipals` | Shares the blueprint application's `AppId`; type `agentIdentityBlueprintPrincipal` |
+| Agent identity | `servicePrincipals` | Usually ends in `-AgentIdentity`; type `agentIdentity` |
+
+`ObjectType`, when returned by Graph, includes the `#microsoft.graph.` prefix.
+**`AppId` is the application/client ID; `Id` is the directory object ID.**
+Copy the blueprint application's `AppId` and the agent identity's `AppId`
+into the next block. Keep each object's `Id` for the deletion block.
+Do not substitute the Foundry agent GUID for either kind of Entra ID.
+
+```powershell
+$BlueprintAppId = '<copy-blueprint-application-AppId>'
+$AgentAppId = '<copy-agent-identity-AppId>'
+
 $inventory = @(Get-CleanupInventory)
 $inventory | Format-List
 ```
 
-Inspect the names, application IDs, and object IDs. Identify exactly the agent
-identity service principal, blueprint service principal, and blueprint application
-belonging to this exercise. If the inventory is ambiguous, stop rather than
-deleting by display name.
+If several installations match, inspect each set separately and compare IDs
+with deployment logs or ask your tenant administrator. Do not bulk-delete every
+prefix match or automatically select the first result. An empty result only
+establishes that no readable objects matched the current query; objects already
+permanently purged will not appear.
 
 #### Delete the confirmed objects
+
+Only after reviewing the inventory, reconnect with deletion and purge permissions.
+This can require another device login and administrator consent:
+
+```powershell
+Disconnect-MgGraph
+Connect-MgGraph -TenantId $TenantId -ContextScope Process `
+  -UseDeviceAuthentication -NoWelcome -Scopes @(
+    'Application.Read.All'
+    'AgentIdentity.DeleteRestore.All'
+    'AgentIdentity.ReadWrite.All'
+    'AgentIdentityBlueprint.ReadWrite.All'
+    'AgentIdentityBlueprintPrincipal.ReadWrite.All'
+  )
+
+$inventory = @(Get-CleanupInventory)
+```
 
 Copy their **directory object IDs** from the inventory into the following block.
 The order removes the agent first, then the blueprint principal, then the
