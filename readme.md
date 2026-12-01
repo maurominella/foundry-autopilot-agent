@@ -1,7 +1,25 @@
 # 🤖 Foundry Autopilot Agent Example
 
 > A minimal example of deploying a Foundry Autopilot agent with Azure Developer CLI
+> Taken from:
+> - [Quickstart: Build your first autopilot](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/agent-365)
+> - [Autopilot agent sample (Python)](https://github.com/microsoft-foundry/foundry-samples/tree/main/samples/python/foundry-autopilot-agent)
 
+> Cloned with:
+```
+git clone git@github.com:microsoft-foundry/foundry-samples.git
+
+mv foundry-samples/samples/python/foundry-autopilot-agent/ ./git_repos/
+
+PROJECT="$(basename "$PWD")" &&
+git init . -q -b main &&
+git config --local user.email "mauro.minella@microsoft.com" &&
+git config --local user.name "Mauro Minella" &&
+git add . &&
+git commit -m "first commit" &&
+gh repo create "$PROJECT" --public --source . --push \
+  --description "Sample project to test capabilities."
+```
 ---
 
 ## 📋 Prerequisites
