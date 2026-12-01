@@ -21,9 +21,31 @@ try {
         azd ai project set $projectEndpoint
     } "Selecting the Foundry project"
 
-    $toolboxListJson = azd ai toolbox list --output json
-    if ($LASTEXITCODE -ne 0) {
-        throw "Listing Foundry Toolboxes failed (exit $LASTEXITCODE). No Toolbox creation was attempted."
+    $maxAttempts = 21
+    $retryDelaySeconds = 15
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        $toolboxListOutput = @(azd ai toolbox list --output json 2>&1)
+        $toolboxListExitCode = $LASTEXITCODE
+        if ($toolboxListExitCode -eq 0) {
+            $toolboxListOutput |
+                Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } |
+                ForEach-Object { Write-Host $_.ToString() }
+            $toolboxListJson = (
+                $toolboxListOutput |
+                    Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }
+            ) -join [Environment]::NewLine
+            break
+        }
+
+        $failure = ($toolboxListOutput | Out-String).Trim()
+        $projectNotFound = $failure -match '(?i)(RESPONSE|HTTP)\s+404\b' -and
+            $failure -match '(?i)project\s+not\s+found'
+        if (-not $projectNotFound -or $attempt -eq $maxAttempts) {
+            throw "Listing Foundry Toolboxes failed (exit $toolboxListExitCode). No Toolbox creation was attempted.`n$failure"
+        }
+
+        Write-Warning "Foundry project is not yet visible to the Toolbox API (404 Project not found), check $attempt/$maxAttempts. Retrying the read-only inventory in ${retryDelaySeconds}s."
+        Start-Sleep -Seconds $retryDelaySeconds
     }
 
     $toolboxList = $toolboxListJson | ConvertFrom-Json -ErrorAction Stop

@@ -32,11 +32,15 @@ $body = @{
             resourceAppId              = "ea9ffc3e-8a23-4a7d-836d-234d7c7565c1"
             scopes                     = @("McpServers.Word.All", "McpServers.Mail.All", "McpServers.OneDriveSharepoint.All", "McpServers.Teams.All", "McpServers.Excel.All", "McpServers.Calendar.All")
         }
-        @{
-            resourceAppId              = "2a72489c-aab2-4b65-b93a-a91edccf33b8"
-            scopes                     = @("Ado.Mcp.Tools")
-        }
     )
+}
+
+# The Azure DevOps MCP server is optional; its resource app may not exist in the tenant.
+if ($env:AZURE_DEVOPS_ORGANIZATION) {
+    $body.optionalPermissionScopes += @{
+        resourceAppId              = "2a72489c-aab2-4b65-b93a-a91edccf33b8"
+        scopes                     = @("Ado.Mcp.Tools")
+    }
 }
 
 $jsonBody = $body | ConvertTo-Json -Depth 10

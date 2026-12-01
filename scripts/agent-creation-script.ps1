@@ -32,9 +32,8 @@ $agentEndpoint = @{
     }
 }
 
-$agentUrl = "$($AzureAIProjectEndpoint)/agents/$($AgentName)/versions?api-version=2025-11-15-preview"
-
 $agentCreationBody = @{
+    name = $AgentName
     definition = @{
         kind = "hosted"
         image = "$($AzureContainerRegistryEndpoint)/hello-world-a365-agent:latest"
@@ -71,6 +70,17 @@ $headers = @{
     "Foundry-Features" = "DigitalWorker=V1Preview"
 }
 
+# Use the documented Create agent (POST /agents) and Update agent (POST /agents/{name}) operations.
+# Both create a new version. POST /agents/{name}/versions is not routed for some accounts
+# ("Subdomain does not map to a resource") while these operations are.
+$existingAgentUrl = "$($AzureAIProjectEndpoint)/agents/$($AgentName)?api-version=2025-11-15-preview"
+$existingAgent = Invoke-WebRequest -Uri $existingAgentUrl -Method Get -Headers $headers -SkipHttpErrorCheck
+switch ([int]$existingAgent.StatusCode) {
+    200 { $agentUrl = $existingAgentUrl; Write-Host "Agent '$AgentName' exists; creating a new version." }
+    404 { $agentUrl = "$($AzureAIProjectEndpoint)/agents?api-version=2025-11-15-preview"; Write-Host "Agent '$AgentName' does not exist; creating it." }
+    default { throw "Checking agent '$AgentName' failed (HTTP $([int]$existingAgent.StatusCode)): $($existingAgent.Content)" }
+}
+
 Write-Host "Creating agent version at: $agentUrl"
 Write-Host "JSON Body:"
 Write-Host $jsonBody
@@ -84,6 +94,14 @@ $response = Invoke-RestMethod -Uri $agentUrl `
 Write-Host ""
 Write-Host "Response:"
 $response | ConvertTo-Json -Depth 100 | Write-Host
+
+# Create/Update agent return an AgentObject whose new version is in versions.latest.
+if ($response.versions.latest) {
+    $response = $response.versions.latest
+}
+if (-not $response.version) {
+    throw "Agent creation response does not contain a version."
+}
 
 $agentVersion = $response.version
 $agentGuid = $response.agent_guid

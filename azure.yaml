@@ -3,7 +3,7 @@ requiredVersions:
   extensions:
     microsoft.foundry: '>=1.0.0-beta.1'
 
-name: foundry-a365
+name: foundry-autopilot-quickstart
 
 hooks:
   preprovision:
