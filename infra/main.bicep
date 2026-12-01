@@ -13,6 +13,10 @@ param environmentName string
 @description('Primary location for all resources')
 param location string
 
+@minLength(1)
+@description('Object ID of the signed-in user running provisioning. Supplied by azd as AZURE_PRINCIPAL_ID.')
+param principalId string
+
 // =================================================================================================
 // Project module parameters
 // =================================================================================================
@@ -138,6 +142,7 @@ module project 'modules/project.bicep' = {
   params: {
     accountName: accountName
     projectName: projectName
+    principalId: principalId
     containerRegistryName: containerRegistryName
     location: location
     tags: tags

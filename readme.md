@@ -54,7 +54,8 @@ The deployment uses SKU `GlobalStandard` with capacity `5`, configured in
 
 ### 3. Connect azd environment variables to Bicep parameters
 
-Create `infra/main.parameters.json` with the following content. This is a one-time setup; subsequent model changes only require updating the `azd` environment values.
+[infra/main.parameters.json](./infra/main.parameters.json) maps the `azd`
+environment values to Bicep parameters as follows:
 
 ```json
 {
@@ -67,6 +68,9 @@ Create `infra/main.parameters.json` with the following content. This is a one-ti
     "location": {
       "value": "${AZURE_LOCATION}"
     },
+    "principalId": {
+      "value": "${AZURE_PRINCIPAL_ID}"
+    },
     "modelName": {
       "value": "${AZURE_MODEL_NAME}"
     },
@@ -76,6 +80,24 @@ Create `infra/main.parameters.json` with the following content. This is a one-ti
   }
 }
 ```
+
+During provisioning, `azd` supplies `AZURE_PRINCIPAL_ID` for the authenticated
+identity. This quickstart uses an interactive user login: Bicep grants that user
+the **Foundry User** role on the newly created project only. No user object ID is
+hard-coded, and no Foundry role is required at subscription scope. The assignment
+name is deterministic, so repeated deployments for the same user reuse it.
+
+The role assignment is created before the postprovision hook starts, but RBAC
+propagation can take several minutes. If access is initially denied, wait and
+check the project again before retrying only the hook:
+
+```bash
+azd hooks run postprovision --environment autopilot01
+```
+
+Service principal or managed identity provisioning requires adapting the
+assignment's `principalType` in [infra/modules/project.bicep](./infra/modules/project.bicep);
+the current assignment explicitly targets a user.
 
 ### 4. Configure the environment
 
@@ -138,7 +160,9 @@ Ensure you have the following installed:
 ### 🔐 Required Permissions
 
 - **Owner** role on the Azure subscription
-- **Foundry User** role on the Foundry project
+- **Foundry User** role on the Foundry project is assigned by Bicep to the
+  signed-in provisioning user; allow time for RBAC propagation before using
+  agents and Toolbox
 - Access to a Microsoft 365 administrator who can approve and activate the agent blueprint
 
 ---
@@ -311,3 +335,287 @@ Foundry injects `APPLICATIONINSIGHTS_CONNECTION_STRING` into the hosted containe
 ## 🤝 Support
 
 For issues or questions, please refer to the official documentation or contact your Azure administrator.
+
+---
+
+## Cleanup
+
+These commands assume that **all Azure resources for this exercise are in a
+dedicated resource group**. Do not use them against a shared resource group.
+Permanent deletion and purge cannot be undone. Run the Bash commands below in
+order, checking each result before continuing.
+
+### 1. Confirm the subscription and list the resources
+
+Replace the subscription placeholder and adjust the names if you used different
+values during preparation:
+
+```bash
+SUBSCRIPTION_ID="<your-subscription-id>"
+RESOURCE_GROUP="rg-autopilot01-uksouth"
+FOUNDRY_ACCOUNT="autopilot01acct"
+LOG_ANALYTICS_WORKSPACE="autopilot01-logs"
+LOCATION="uksouth"
+
+az group show \
+  --subscription "$SUBSCRIPTION_ID" \
+  --name "$RESOURCE_GROUP" \
+  --query "{ResourceGroup:name,Id:id,Location:location}" \
+  --output json
+
+az resource list \
+  --subscription "$SUBSCRIPTION_ID" \
+  --resource-group "$RESOURCE_GROUP" \
+  --query "[].{Name:name,ResourceType:type,Location:location}" \
+  --output table
+```
+
+Confirm that the inventory contains only resources you intend to delete.
+If you also want to remove agent identity objects later, record the agent's
+blueprint and identity identifiers before deleting its Foundry account.
+
+### 2. Permanently delete Log Analytics before deleting the group
+
+By default, deleting a Log Analytics workspace retains it in soft delete and
+reserves its name for 14 days. To start over immediately with the same name,
+delete it with `--force true` while the resource group still exists:
+
+```bash
+az monitor log-analytics workspace delete \
+  --subscription "$SUBSCRIPTION_ID" \
+  --resource-group "$RESOURCE_GROUP" \
+  --workspace-name "$LOG_ANALYTICS_WORKSPACE" \
+  --force true
+```
+
+This permanently removes the workspace and its data. Skip this step if the
+workspace is not present in the inventory. If it was already soft-deleted,
+inspect it with:
+
+```bash
+az monitor log-analytics workspace list-deleted-workspaces \
+  --subscription "$SUBSCRIPTION_ID" \
+  --resource-group "$RESOURCE_GROUP" \
+  --output table
+```
+
+An already soft-deleted workspace needs recovery before it can be deleted with
+`--force true`; deleting the resource group again does not purge it.
+See [Delete and recover an Azure Monitor Logs workspace](https://learn.microsoft.com/azure/azure-monitor/logs/delete-workspace).
+
+### 3. Delete the dedicated resource group
+
+This deletes the Foundry account and its projects, agents, and Toolboxes, the
+Container Registry and its images, Application Insights, and any other resources
+remaining in this group:
+
+```bash
+az group delete \
+  --subscription "$SUBSCRIPTION_ID" \
+  --name "$RESOURCE_GROUP"
+```
+
+Confirm the deletion when prompted and wait for the command to finish. Verify
+that the group no longer exists; the expected result is `false`:
+
+```bash
+az group exists \
+  --subscription "$SUBSCRIPTION_ID" \
+  --name "$RESOURCE_GROUP"
+```
+
+### 4. Check for and purge the soft-deleted Foundry account
+
+Deleting the resource group can leave the Foundry account in soft delete,
+preventing immediate reuse of its name or custom subdomain. List matching
+deleted accounts:
+
+```bash
+az cognitiveservices account list-deleted \
+  --subscription "$SUBSCRIPTION_ID" \
+  --query "[?name=='${FOUNDRY_ACCOUNT}'].{Name:name,Location:location,Id:id}" \
+  --output json
+```
+
+If the result is `[]`, there is no matching soft-deleted account. Otherwise,
+verify that its ID refers to this exercise's original resource group and its
+location matches before permanently purging it:
+
+```bash
+az cognitiveservices account purge \
+  --subscription "$SUBSCRIPTION_ID" \
+  --location "$LOCATION" \
+  --resource-group "$RESOURCE_GROUP" \
+  --name "$FOUNDRY_ACCOUNT"
+```
+
+The original resource group name is required even after the group is deleted.
+Repeat the listing to confirm the matching account is gone before reprovisioning.
+Do not continue while deletion or purge is still in progress.
+
+### 5. Delete and purge Entra agent identity objects
+
+Azure resource group deletion is **not a complete tenant cleanup**. Agent
+identities, blueprint service principals, and blueprint applications have a
+separate lifecycle in Microsoft Entra. Delete and purge each confirmed object;
+do not assume that deleting one removes the others.
+
+The following commands use **PowerShell 7**, not Bash. Run all blocks in the
+same PowerShell session. Use Microsoft Graph authentication with explicit
+delegated permissions, not an Azure CLI token. Azure subscription Owner does
+not grant Entra directory administration rights. These permissions can require
+administrator consent; nonowners need the **Agent ID Administrator** Entra role.
+Purge is irreversible and can require administrator assistance even if you own
+the objects. Stop on authorization errors; a `403` does not mean an object is
+absent.
+
+If the authentication module is not installed, install it once:
+
+```powershell
+Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+```
+
+#### Authenticate and inventory active and soft-deleted objects
+
+Replace the placeholders with your tenant ID and the blueprint and agent
+**application/client IDs** recorded before deleting the Foundry account.
+Application/client IDs and directory object IDs are different concepts; do not
+assume they are interchangeable.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$TenantId = '<your-tenant-id>'
+$BlueprintAppId = '<blueprint-application-client-id>'
+$AgentAppId = '<agent-application-client-id>'
+
+Connect-MgGraph -TenantId $TenantId -ContextScope Process `
+  -UseDeviceAuthentication -NoWelcome -Scopes @(
+    'Application.Read.All'
+    'AgentIdentity.DeleteRestore.All'
+    'AgentIdentity.ReadWrite.All'
+    'AgentIdentityBlueprint.ReadWrite.All'
+    'AgentIdentityBlueprintPrincipal.ReadWrite.All'
+  )
+
+function Get-CleanupInventory {
+  foreach ($collection in @('applications', 'servicePrincipals')) {
+    $filter = "appId eq '$BlueprintAppId'"
+    if ($collection -eq 'servicePrincipals') {
+      $filter += " or appId eq '$AgentAppId'"
+    }
+    $encodedFilter = [uri]::EscapeDataString($filter)
+    foreach ($state in @('Active', 'Deleted')) {
+      if ($state -eq 'Active') {
+        $path = "beta/$collection"
+      } else {
+        $type = if ($collection -eq 'applications') { 'application' } else { 'servicePrincipal' }
+        $path = "v1.0/directory/deletedItems/microsoft.graph.$type"
+      }
+      $uri = "https://graph.microsoft.com/${path}?`$filter=$encodedFilter&`$select=id,appId,displayName"
+      do {
+        $response = Invoke-MgGraphRequest -Method GET -Uri $uri -OutputType PSObject
+        if (-not ($response.PSObject.Properties.Name -contains 'value')) {
+          throw "Unexpected inventory response for $collection ($state)."
+        }
+        foreach ($item in $response.value) {
+          [pscustomobject]@{
+            State = $state
+            Collection = $collection
+            Id = $item.id
+            AppId = $item.appId
+            DisplayName = $item.displayName
+          }
+        }
+        $uri = $response.'@odata.nextLink'
+      } while ($uri)
+    }
+  }
+}
+
+$inventory = @(Get-CleanupInventory)
+$inventory | Format-List
+```
+
+Inspect the names, application IDs, and object IDs. Identify exactly the agent
+identity service principal, blueprint service principal, and blueprint application
+belonging to this exercise. If the inventory is ambiguous, stop rather than
+deleting by display name.
+
+#### Delete the confirmed objects
+
+Copy their **directory object IDs** from the inventory into the following block.
+The order removes the agent first, then the blueprint principal, then the
+blueprint application. Already soft-deleted objects are left for the purge step.
+
+```powershell
+$targets = @(
+  @{ Id = '<agent-identity-object-id>'; AppId = $AgentAppId; Collection = 'servicePrincipals'; Type = 'agentIdentity' }
+  @{ Id = '<blueprint-principal-object-id>'; AppId = $BlueprintAppId; Collection = 'servicePrincipals'; Type = 'agentIdentityBlueprintPrincipal' }
+  @{ Id = '<blueprint-application-object-id>'; AppId = $BlueprintAppId; Collection = 'applications'; Type = 'agentIdentityBlueprint' }
+)
+
+foreach ($target in $targets) {
+  $null = [guid]::Parse($target.Id)
+  $matches = @($inventory | Where-Object { $_.Id -eq $target.Id })
+  if ($matches.Count -ne 1 -or $matches[0].AppId -ne $target.AppId -or
+      $matches[0].Collection -ne $target.Collection) {
+    throw "Object ID does not match exactly one inventoried target: $($target.Id)"
+  }
+}
+
+foreach ($target in $targets) {
+  $current = @(Get-CleanupInventory | Where-Object { $_.Id -eq $target.Id -and $_.State -eq 'Active' })
+  if ($current.Count -gt 0) {
+    $uri = "https://graph.microsoft.com/beta/$($target.Collection)/$($target.Id)/microsoft.graph.$($target.Type)"
+    Invoke-MgGraphRequest -Method DELETE -Uri $uri | Out-Null
+    Write-Host "Deleted $($target.Type): $($target.Id)"
+  }
+}
+```
+
+#### Permanently purge and verify
+
+Deletion normally retains these objects in the directory recycle bin for
+30 days. List them again and purge **only the three approved object IDs**:
+
+```powershell
+$inventory = @(Get-CleanupInventory)
+$inventory | Format-List
+
+foreach ($target in $targets) {
+  if (@($inventory | Where-Object { $_.Id -eq $target.Id -and $_.State -eq 'Active' }).Count -gt 0) {
+    throw "Object is still active; wait for deletion before purging: $($target.Id)"
+  }
+}
+
+foreach ($target in $targets) {
+  if (@($inventory | Where-Object { $_.Id -eq $target.Id -and $_.State -eq 'Deleted' }).Count -gt 0) {
+    Invoke-MgGraphRequest -Method DELETE `
+      -Uri "https://graph.microsoft.com/v1.0/directory/deletedItems/$($target.Id)" | Out-Null
+    Write-Host "Purged $($target.Type): $($target.Id)"
+  }
+}
+
+$remaining = @(Get-CleanupInventory | Where-Object { $_.Id -in $targets.Id })
+$remaining | Format-List
+if ($remaining.Count -gt 0) {
+  throw 'Cleanup is not complete. Recheck the inventory before reprovisioning.'
+}
+Write-Host 'Verified: the three objects are absent from active and deleted items.'
+Disconnect-MgGraph
+```
+
+If changes are still propagating, wait and rerun the inventory and verification.
+Do not treat an authorization failure or an unfinished deletion as successful
+cleanup. See [Delete and restore agent identity objects](https://learn.microsoft.com/entra/agent-id/howto-delete-agent-identity)
+and [Permanently delete a directory item](https://learn.microsoft.com/graph/api/directory-deleteditems-delete?view=graph-rest-1.0).
+
+### 6. Check other resources outside the resource group
+
+If you published a blueprint or created Microsoft 365 autopilot instances,
+work with your tenant administrator to retire them. Deleting Azure resources
+does not remove hired instances.
+
+The local `azd` environment `autopilot01` and project files are intentionally
+preserved. You can reuse the configuration for a new deployment after verifying
+cleanup; there is no need to delete the local environment to remove Azure resources.
