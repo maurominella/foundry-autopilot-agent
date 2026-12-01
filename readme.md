@@ -1,5 +1,77 @@
 # 🤖 Foundry Autopilot Agent Example
 
+## Preparation: Select a model for your deployment region
+
+Before running `azd provision`, authenticate with `az login` and `azd auth login`
+(see Quick Start below), then select or create an `azd` environment. To create one,
+run `azd env new <environment-name>`.
+
+The defaults in [infra/main.bicep](./infra/main.bicep) are `gpt-chat-latest`,
+version `2026-05-28`. That combination may not be available in your chosen region.
+You can keep `uksouth` and override the existing `modelName` and `modelVersion`
+parameters without changing the Bicep defaults.
+
+### 1. Find an available model version
+
+For example, list the versions of `gpt-5.4` advertised in UK South for your active
+Azure CLI subscription:
+
+```bash
+az cognitiveservices model list --location uksouth --query "[?model.name=='gpt-5.4'].model.version" --output json
+```
+
+The observed result included version `2026-03-05` twice. Duplicate entries do not
+require separate deployments. An empty result means the model is not listed for
+that region and subscription.
+
+The deployment uses SKU `GlobalStandard` with capacity `5`, configured in
+[infra/modules/project.bicep](./infra/modules/project.bicep). A query returning
+`skus: null` does not confirm SKU availability: the selected model/version must
+also support `GlobalStandard`, and your subscription must have sufficient quota.
+
+### 2. Connect azd environment variables to Bicep parameters
+
+Create `infra/main.parameters.json` with the following content. This is a one-time
+setup; subsequent model changes only require updating the `azd` environment values.
+
+```json
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": {
+      "value": "${AZURE_ENV_NAME}"
+    },
+    "location": {
+      "value": "${AZURE_LOCATION}"
+    },
+    "modelName": {
+      "value": "${AZURE_MODEL_NAME}"
+    },
+    "modelVersion": {
+      "value": "${AZURE_MODEL_VERSION}"
+    }
+  }
+}
+```
+
+### 3. Configure and provision
+
+For the version listed above:
+
+```bash
+azd env set AZURE_LOCATION uksouth
+azd env set AZURE_MODEL_NAME gpt-5.4
+azd env set AZURE_MODEL_VERSION 2026-03-05
+azd provision
+```
+
+Set both model variables before provisioning: a different model name does not
+automatically select a compatible version. These values persist in the active
+`azd` environment.
+
+---
+
 > A minimal example of deploying a Foundry Autopilot agent with Azure Developer CLI
 > Taken from:
 > - [Quickstart: Build your first autopilot](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/agent-365)
