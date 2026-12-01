@@ -20,19 +20,14 @@ Azure CLI subscription:
 az cognitiveservices model list --location uksouth --query "[?model.name=='gpt-5.4'].model.version" --output json
 ```
 
-The observed result included version `2026-03-05` twice. Duplicate entries do not
-require separate deployments. An empty result means the model is not listed for
-that region and subscription.
+The observed result included version `2026-03-05` twice. Duplicate entries do not require separate deployments. An empty result means the model is not listed for that region and subscription.
 
 The deployment uses SKU `GlobalStandard` with capacity `5`, configured in
-[infra/modules/project.bicep](./infra/modules/project.bicep). A query returning
-`skus: null` does not confirm SKU availability: the selected model/version must
-also support `GlobalStandard`, and your subscription must have sufficient quota.
+[infra/modules/project.bicep](./infra/modules/project.bicep). A query returning `skus: null` does not confirm SKU availability: the selected model/version must also support `GlobalStandard`, and your subscription must have sufficient quota.
 
 ### 2. Connect azd environment variables to Bicep parameters
 
-Create `infra/main.parameters.json` with the following content. This is a one-time
-setup; subsequent model changes only require updating the `azd` environment values.
+Create `infra/main.parameters.json` with the following content. This is a one-time setup; subsequent model changes only require updating the `azd` environment values.
 
 ```json
 {
